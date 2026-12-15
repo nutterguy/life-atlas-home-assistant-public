@@ -3,6 +3,15 @@
 Notable user-visible changes to Life Atlas are recorded here. Home Assistant
 displays this file when an app update is available.
 
+## 0.20.0
+
+- Open large timelines in smaller pages and create a Transfer ZIP containing only the database and linked media.
+- Keep Android contact links when merging duplicate people.
+
+## 0.19.1
+
+- Merging duplicate people now keeps Android contact links on the surviving person.
+
 ## 0.19.0
 
 - External links on an event now appear as branded chips at the top of the page, beside the date, place, people and trip, instead of only in the list at the foot of the page.

@@ -39,6 +39,7 @@ RUN addgroup -S -g 1000 lifeatlas \
 WORKDIR /opt/life-atlas
 COPY app.py agent_api.py mcp_ingress_proxy.py google_photos_picker.py schema.sql ingest_curated.py curated-ingest-template.json sample-seed.json ./
 COPY media_store.py restore_service.py connectors.py connector_http.py connector_registry.py runtime_entry.py importance.py ./
+COPY atlas_core.py timeline.py interchange.py ./
 COPY static ./static
 COPY --from=google_photos_mcp /usr/local/bin/node /usr/local/bin/node22
 COPY --from=google_photos_mcp /opt/google-photos-mcp /opt/google-photos-mcp

@@ -3,11 +3,13 @@ import json
 import os
 import re
 import subprocess
+import shutil
 import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 required = [
+    "atlas_core.py", "timeline.py", "interchange.py", "static/transfer.js",
     "AGENTS.md", "CHANGELOG.md", "README.md", "app.py", "agent_api.py", "mcp_ingress_proxy.py", "google_photos_picker.py", "media_store.py", "restore_service.py", "schema.sql", "Dockerfile", "run.sh",
     "config.yaml", "repository.yaml", "importance.py", "sample-seed.json", "connectors.py", "connector_http.py", "connector_registry.py",
     "static/connector-tools.js", "docs/CONNECTORS.md", "docs/CONNECTOR_PROTOCOL_V1.md",
@@ -289,5 +291,7 @@ if (root / ".git").exists() and allowlist_path.exists():
             print(f"warning: {message}", file=sys.stderr)
 
 subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=root, check=True)
+if shutil.which("node"):
+    subprocess.run(["node", "tests/test_ui.cjs"], cwd=root, check=True)
 print("Repository validation: ok")
 

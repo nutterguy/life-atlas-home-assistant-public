@@ -252,6 +252,22 @@ class LifeAtlasTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "alias already belongs"):
             self.app.update_person(second, {"name": "Second", "aliases": ["shared"]})
 
+    def test_merge_keeps_android_contact_matches(self):
+        with closing(self.app.connect()) as con, con:
+            con.execute("""CREATE TABLE phone_contact_matches (
+                contact_key TEXT PRIMARY KEY,
+                person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE
+            )""")
+            source = con.execute("INSERT INTO people(name) VALUES('Duplicate')").lastrowid
+            target = con.execute("INSERT INTO people(name) VALUES('Survivor')").lastrowid
+            con.executemany("INSERT INTO phone_contact_matches VALUES(?,?)",
+                            [('a' * 64, source), ('b' * 64, target)])
+        self.app.merge_people(source, target)
+        with closing(self.app.connect()) as con, con:
+            matches = con.execute("SELECT contact_key, person_id FROM phone_contact_matches ORDER BY contact_key")
+            self.assertEqual([tuple(row) for row in matches], [('a' * 64, target), ('b' * 64, target)])
+            self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_merge_people_moves_all_relationships_deduplicates_and_audits(self):
         event_one = self.app.save_event({"title": "One", "start_date": "2026-01-01"})
         event_two = self.app.save_event({"title": "Two", "start_date": "2026-01-02"})

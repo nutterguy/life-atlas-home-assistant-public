@@ -87,3 +87,7 @@ Preserve these invariants:
 - Personal databases, packages, backups, paths, addresses, and credentials are never committed or printed in public CI/issues.
 
 When changing the workflow, test at least: a real multi-chunk upload, standalone SQLite success, packaged-media success, invalid token, wrong offset, interrupted upload, integrity/FK failure, schema incompatibility, each ZIP safety class, missing/hash-conflicting media, commit rollback, manual rollback, and startup recovery. Run `python scripts/validate_repository.py`, review the diff for private artifacts, and verify the published Home Assistant image before using it with live data.
+
+## Creating a portable package
+
+Choose **Transfer ZIP** in the sidebar to download a consistent SQLite snapshot with exactly the referenced local media. This unencrypted download is private. Keep it in encrypted storage. Use **Restore database** for an incoming Transfer ZIP from another edition. Keep a separate full backup for recovery of imports and other source files. A complete backup containing extra files cannot be uploaded to the restore screen.

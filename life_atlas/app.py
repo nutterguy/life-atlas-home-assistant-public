@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import timeline
 import hashlib
 import json
 import math
@@ -22,6 +23,8 @@ from urllib.parse import urlencode
 
 import connector_registry
 from connector_registry import RegistryError
+from atlas_core import (migrate, normalize_person_name, _person_name_owner,
+                        resolve_person, validate_event_values)
 from media_store import decode_data_url, delete_media, media_file, store_image
 from restore_service import (APPLICATION_ID, SCHEMA_VERSION, MaintenanceBusy,
                              RequestGate, RestoreError, RestoreManager)
@@ -111,8 +114,7 @@ def initialise():
     with closing(connect()) as con, con:
         if int(con.execute("PRAGMA user_version").fetchone()[0]) > SCHEMA_VERSION:
             raise ValueError("Database was created by a newer Life Atlas version")
-        con.executescript((RESOURCE_ROOT / "schema.sql").read_text(encoding="utf-8"))
-        migrate(con)
+        migrate(con, schema_sql=(RESOURCE_ROOT / "schema.sql").read_text(encoding="utf-8"))
         database_is_empty = con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
         if seed_sample and database_is_empty:
             seed(con)
@@ -125,39 +127,6 @@ def initialise():
             secure_path(path, FILE_MODE)
 
 
-def migrate(con):
-    current_version = int(con.execute("PRAGMA user_version").fetchone()[0])
-    if current_version > SCHEMA_VERSION:
-        raise ValueError(f"Database schema version {current_version} is newer than this Life Atlas build")
-    columns = {r[1] for r in con.execute("PRAGMA table_info(events)")}
-    additions = {
-        "notable_score": "REAL NOT NULL DEFAULT 0.5",
-        "date_precision": "TEXT NOT NULL DEFAULT 'day'",
-        "memory": "TEXT NOT NULL DEFAULT ''",
-    }
-    for name, definition in additions.items():
-        if name not in columns:
-            con.execute(f"ALTER TABLE events ADD COLUMN {name} {definition}")
-    con.execute("UPDATE events SET end_date=start_date WHERE end_date IS NULL OR end_date=''")
-    media_columns = {r[1] for r in con.execute("PRAGMA table_info(media)")}
-    media_additions = {
-        "person_id": "INTEGER REFERENCES people(id) ON DELETE CASCADE",
-        "source_ref": "TEXT DEFAULT ''",
-        "mime_type": "TEXT NOT NULL DEFAULT 'image/webp'",
-        "sha256": "TEXT DEFAULT ''",
-        "width": "INTEGER",
-        "height": "INTEGER",
-        "created_at": "TEXT NOT NULL DEFAULT ''",
-    }
-    for name, definition in media_additions.items():
-        if name not in media_columns:
-            con.execute(f"ALTER TABLE media ADD COLUMN {name} {definition}")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_media_person ON media(person_id,is_featured)")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_media_date ON media(captured_date,is_featured)")
-    con.execute(f"PRAGMA application_id={APPLICATION_ID}")
-    con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-
-
 def prepare_database(path):
     """Apply known forward-only migrations to an isolated database copy."""
     con = sqlite3.connect(path)
@@ -168,8 +137,7 @@ def prepare_database(path):
         con.execute("PRAGMA mmap_size=0")
         con.execute("PRAGMA foreign_keys=ON")
         with con:
-            con.executescript((RESOURCE_ROOT / "schema.sql").read_text(encoding="utf-8"))
-            migrate(con)
+            migrate(con, schema_sql=(RESOURCE_ROOT / "schema.sql").read_text(encoding="utf-8"))
     finally:
         con.close()
 
@@ -237,36 +205,6 @@ def seed_chapters(con):
 
 def rows(con, sql, params=()):
     return [dict(r) for r in con.execute(sql, params).fetchall()]
-
-
-def normalize_person_name(value):
-    return " ".join(str(value or "").strip().split()).casefold()
-
-
-def _person_name_owner(con, normalized_name, exclude_person_id=None):
-    for person in con.execute("SELECT id,name FROM people"):
-        if person["id"] != exclude_person_id and normalize_person_name(person["name"]) == normalized_name:
-            return person["id"]
-    alias = con.execute("SELECT person_id FROM person_aliases WHERE normalized_alias=?", (normalized_name,)).fetchone()
-    if alias and alias["person_id"] != exclude_person_id:
-        return alias["person_id"]
-    return None
-
-
-def resolve_person(con, name, create=True):
-    display_name = " ".join(str(name or "").strip().split())
-    normalized = normalize_person_name(display_name)
-    if not normalized:
-        raise ValueError("Person name is required")
-    for person in con.execute("SELECT id,name FROM people"):
-        if normalize_person_name(person["name"]) == normalized:
-            return person["id"]
-    alias = con.execute("SELECT person_id FROM person_aliases WHERE normalized_alias=?", (normalized,)).fetchone()
-    if alias:
-        return alias["person_id"]
-    if not create:
-        return None
-    return con.execute("INSERT INTO people(name) VALUES(?)", (display_name,)).lastrowid
 
 
 def update_person(person_id, payload):
@@ -347,6 +285,11 @@ def merge_people(source_person_id, target_person_id, retain_source_alias=True):
         con.execute("""INSERT OR IGNORE INTO event_people(event_id,person_id,role)
           SELECT event_id,?,role FROM event_people WHERE person_id=?""", (target_person_id, source_person_id))
         con.execute("DELETE FROM event_people WHERE person_id=?", (source_person_id,))
+        # Android creates this table on first contact import. Move its links
+        # before deleting the duplicate, which would cascade to the matches.
+        if con.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='phone_contact_matches'").fetchone():
+            con.execute("UPDATE phone_contact_matches SET person_id=? WHERE person_id=?",
+                        (target_person_id, source_person_id))
         con.execute("UPDATE media SET person_id=? WHERE person_id=?", (target_person_id, source_person_id))
         con.execute("""DELETE FROM entity_links AS source WHERE entity_type='person' AND entity_id=? AND EXISTS (
           SELECT 1 FROM entity_links target WHERE target.entity_type='person' AND target.entity_id=?
@@ -366,9 +309,13 @@ def merge_people(source_person_id, target_person_id, retain_source_alias=True):
     return {"target_person_id": target_person_id, "target_name": target["name"], "impact": impact}
 
 
-def snapshot():
+def snapshot(*, summary=False):
     with closing(connect()) as con, con:
-        events = rows(con, """SELECT e.*, p.name place_name, p.city, p.country, p.latitude, p.longitude,
+        con.execute("BEGIN")
+        if summary:
+            event_data = timeline.summary(con)
+        else:
+            events = rows(con, """SELECT e.*, p.name place_name, p.city, p.country, p.latitude, p.longitude,
           t.title trip_title,
           GROUP_CONCAT(DISTINCT pe.name) people,
           (SELECT GROUP_CONCAT(pa.alias) FROM event_people ep2 JOIN person_aliases pa ON pa.person_id=ep2.person_id WHERE ep2.event_id=e.id) people_aliases,
@@ -376,8 +323,9 @@ def snapshot():
           FROM events e LEFT JOIN places p ON p.id=e.place_id LEFT JOIN trips t ON t.id=e.trip_id
           LEFT JOIN event_people ep ON ep.event_id=e.id LEFT JOIN people pe ON pe.id=ep.person_id
           GROUP BY e.id ORDER BY e.start_date DESC""")
+            event_data = {"events": events}
         return {
-            "events": events,
+            **event_data,
             "places": rows(con, """SELECT p.*, COUNT(e.id) event_count FROM places p LEFT JOIN events e ON e.place_id=p.id GROUP BY p.id ORDER BY event_count DESC, p.name"""),
             "people": rows(con, """SELECT p.*, COUNT(ep.event_id) event_count, MIN(e.start_date) first_event, MAX(e.start_date) latest_event,
               (SELECT GROUP_CONCAT(pa.alias, '|') FROM person_aliases pa WHERE pa.person_id=p.id) aliases,
@@ -490,31 +438,6 @@ def add_link(payload):
         cur = con.execute("INSERT INTO entity_links(entity_type,entity_id,label,url,link_type,notes) VALUES(?,?,?,?,?,?)",
           (payload["entity_type"], int(payload["entity_id"]), payload.get("label", "Link").strip(), url, payload.get("link_type", "website"), payload.get("notes", "")))
         return cur.lastrowid
-
-
-def validate_event_values(payload):
-    allowed_status = {"confirmed", "booked", "planned", "cancelled", "resold", "uncertain"}
-    allowed_importance = {"major", "medium", "minor"}
-    title = payload.get("title", "").strip()
-    start_date = payload.get("start_date", "").strip()
-    end_date = (payload.get("end_date") or "").strip() or start_date
-    if not title:
-        raise ValueError("Title is required")
-    try:
-        start = date.fromisoformat(start_date)
-        end = date.fromisoformat(end_date)
-    except ValueError:
-        raise ValueError("Dates must use YYYY-MM-DD") from None
-    if end < start:
-        raise ValueError("End date cannot be before start date")
-    status = payload.get("status", "confirmed")
-    importance = payload.get("importance", "medium")
-    if status not in allowed_status or importance not in allowed_importance:
-        raise ValueError("Invalid status or importance")
-    confidence = float(payload.get("confidence", 1))
-    if not math.isfinite(confidence) or not 0 <= confidence <= 1:
-        raise ValueError("Confidence must be between 0 and 1")
-    return title, start_date, end_date, status, importance, confidence
 
 
 def save_event(payload):
@@ -887,6 +810,15 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _do_GET(self, parsed, route):
         if route == "/api/snapshot": return self.send_json(snapshot())
+        if route == "/api/summary":
+            return self.send_json(snapshot(summary=True))
+        if route == "/api/timeline":
+            with closing(connect()) as con:
+                try:
+                    result = timeline.page(con, parsed.query)
+                except ValueError:
+                    return self.send_json({"error": "Invalid timeline query"}, 400)
+            return self.send_json(result)
         if route.startswith("/api/detail/"):
             parts = route.strip("/").split("/")
             return self.send_json(entity_detail(parts[2], int(parts[3])))
@@ -947,6 +879,22 @@ class Handler(SimpleHTTPRequestHandler):
         if route == "/api/export":
             target = export_csv()
             return self.send_file(target, "text/csv; charset=utf-8", target.name)
+        if route == "/api/interchange":
+            from interchange import export_zip
+            import tempfile
+            with tempfile.TemporaryDirectory(dir=BACKUPS) as tmp:
+                try:
+                    target = export_zip(DATA, Path(tmp) / "life-atlas-transfer.zip")
+                except (OSError, ValueError, sqlite3.Error):
+                    return self.send_json({"error": "Could not create transfer ZIP"}, 422)
+                with target.open("rb") as stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+                    self.send_header("Content-Length", str(target.stat().st_size))
+                    self.end_headers()
+                    return shutil.copyfileobj(stream, self.wfile)
         if route == "/api/backup":
             target = backup()
             return self.send_file(target, "application/zip", target.name)
