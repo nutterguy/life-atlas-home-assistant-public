@@ -1,8 +1,8 @@
-"""Life Atlas portable core. Edit in Windows and distribute with scripts/share_core.py."""
+"""Life Atlas portable core. Keep identical across Windows, Android and Home Assistant."""
 import math
 from datetime import date
 
-CORE_VERSION = "1.0.0"
+CORE_VERSION = "1.0.1"
 APPLICATION_ID = 0x4C41544C
 SCHEMA_VERSION = 2
 STATES = ("confirmed", "booked", "planned", "cancelled", "resold", "uncertain")
@@ -78,17 +78,25 @@ def resolve_person(con, name, create=True):
     return con.execute("INSERT INTO people(name) VALUES(?)", (display_name,)).lastrowid
 
 
+def parse_iso_date(value, label="Date"):
+    value = str(value or "").strip()
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{label} must use YYYY-MM-DD") from None
+    if parsed.isoformat() != value:
+        raise ValueError(f"{label} must use YYYY-MM-DD")
+    return parsed
+
+
 def validate_event_values(payload):
     title = payload.get("title", "").strip()
     start_date = payload.get("start_date", "").strip()
     end_date = (payload.get("end_date") or "").strip() or start_date
     if not title:
         raise ValueError("Title is required")
-    try:
-        start = date.fromisoformat(start_date)
-        end = date.fromisoformat(end_date)
-    except ValueError:
-        raise ValueError("Dates must use YYYY-MM-DD") from None
+    start = parse_iso_date(start_date, "Start date")
+    end = parse_iso_date(end_date, "End date")
     if end < start:
         raise ValueError("End date cannot be before start date")
     status = payload.get("status", "confirmed")

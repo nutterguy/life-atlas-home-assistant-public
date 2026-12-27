@@ -6,6 +6,7 @@ CHANGELOG.md
 Dockerfile
 README.md
 app.py
+archive_records.py
 agent_api.py
 config.yaml
 repository.yaml
@@ -42,6 +43,7 @@ scripts/promote_race_importance.py
 scripts/generate_geo_assets.py
 scripts/generate_link_logos.py
 static/app.js
+static/record-tools.js
 static/geo-assets.js
 static/link-logos.js
 static/detail.css

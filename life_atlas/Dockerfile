@@ -37,7 +37,7 @@ RUN addgroup -S -g 1000 lifeatlas \
   && adduser -S -D -H -u 1000 -G lifeatlas -s /sbin/nologin lifeatlas
 
 WORKDIR /opt/life-atlas
-COPY app.py agent_api.py mcp_ingress_proxy.py google_photos_picker.py schema.sql ingest_curated.py curated-ingest-template.json sample-seed.json ./
+COPY app.py archive_records.py agent_api.py mcp_ingress_proxy.py google_photos_picker.py schema.sql ingest_curated.py curated-ingest-template.json sample-seed.json ./
 COPY media_store.py restore_service.py connectors.py connector_http.py connector_registry.py runtime_entry.py importance.py ./
 COPY atlas_core.py timeline.py interchange.py ./
 COPY static ./static

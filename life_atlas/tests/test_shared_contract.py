@@ -45,3 +45,11 @@ class SharedContractTests(unittest.TestCase):
                       dict(end_date="2024-02-28"), dict(importance="urgent")]:
             with self.assertRaises(ValueError):
                 core.validate_event_values(dict(title="Trip", start_date="2024-02-29", **extra))
+
+    def test_calendar_dates_use_the_same_format_in_all_editions(self):
+        valid = dict(title="Fixture", start_date="2024-02-29")
+        self.assertEqual(core.validate_event_values(valid)[1:3], ("2024-02-29", "2024-02-29"))
+        for field in ("start_date", "end_date"):
+            for value in ("20261225", "2026-W52-5", "2026-02-29", "2026-1-1"):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    core.validate_event_values({**valid, field: value})

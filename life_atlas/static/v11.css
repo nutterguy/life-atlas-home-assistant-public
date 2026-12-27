@@ -24,3 +24,4 @@
 .leaflet-tooltip.pin-tip{background:#172039;color:#edf2ff;border:1px solid var(--line);border-radius:9px;padding:7px 10px;box-shadow:0 8px 20px #0007;font:inherit;white-space:nowrap}
 .leaflet-tooltip.pin-tip:before{border-top-color:var(--line)}
 .pin-tip .pin-country{display:flex;align-items:center;margin-top:3px;color:var(--muted);font-size:12px}
+main header #add{flex:none}.chapter-band{display:block;width:100%;text-align:left}.chapter-band .muted{display:block}

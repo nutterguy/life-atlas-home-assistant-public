@@ -34,6 +34,36 @@ class LifeAtlasTests(unittest.TestCase):
         self.assertEqual(snapshot["people"], [])
         self.assertEqual(snapshot["chapters"], [])
 
+    def test_browser_can_create_unlinked_records_and_event_metadata(self):
+        server = self.app.ThreadingHTTPServer(("127.0.0.1", 0), self.app.Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def post(path, payload):
+            request = urllib.request.Request(base + path, json.dumps(payload).encode(),
+                                             headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=4) as response:
+                self.assertEqual(response.status, 201)
+                return json.load(response)["id"]
+
+        kinds = {
+            "person": {"name": "Test person"},
+            "place": {"name": "Test place"},
+            "trip": {"title": "Test trip", "status": "planned"},
+            "chapter": {"title": "Test chapter", "start_date": "2026-01-01"},
+        }
+        for kind, values in kinds.items():
+            ident = post("/api/records", {"kind": kind, **values})
+            self.assertEqual(self.app.entity_detail(kind, ident)["events"], [])
+        event = post("/api/events", {"title": "Test event", "start_date": "2026-02-01", "tags": "test",
+                                    "evidence_excerpt": "Fictional evidence", "evidence_source": "Test source"})
+        detail = self.app.entity_detail("event", event)
+        self.assertEqual(detail["tags"][0]["name"], "test")
+        self.assertEqual(detail["evidence"][0]["source_name"], "Test source")
+
     def test_sample_seed_populates_a_fresh_database(self):
         os.environ["LIFE_ATLAS_SEED_SAMPLE"] = "true"
         self.app.initialise()

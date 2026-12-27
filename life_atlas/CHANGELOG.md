@@ -3,6 +3,11 @@
 Notable user-visible changes to Life Atlas are recorded here. Home Assistant
 displays this file when an app update is available.
 
+## 0.21.0
+
+- Create people, places, trips and chapters before linking events. Add tags and dated evidence from the event form.
+- Require calendar dates in YYYY-MM-DD format, consistent with Windows and Android.
+
 ## 0.20.0
 
 - Open large timelines in smaller pages and create a Transfer ZIP containing only the database and linked media.

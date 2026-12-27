@@ -21,9 +21,11 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
+from archive_records import add_event_metadata, save_entity
+
 import connector_registry
 from connector_registry import RegistryError
-from atlas_core import (migrate, normalize_person_name, _person_name_owner,
+from atlas_core import (parse_iso_date, STATES, migrate, normalize_person_name, _person_name_owner,
                         resolve_person, validate_event_values)
 from media_store import decode_data_url, delete_media, media_file, store_image
 from restore_service import (APPLICATION_ID, SCHEMA_VERSION, MaintenanceBusy,
@@ -353,7 +355,7 @@ def snapshot(*, summary=False):
 
 
 def entity_detail(kind, entity_id):
-    table = {"event": "events", "trip": "trips", "place": "places", "person": "people"}.get(kind)
+    table = {"event": "events", "trip": "trips", "place": "places", "person": "people", "chapter": "chapters"}.get(kind)
     if not table:
         raise ValueError("Unknown detail type")
     with closing(connect()) as con, con:
@@ -377,6 +379,10 @@ def entity_detail(kind, entity_id):
             result["events"] = rows(con, base + " WHERE e.trip_id=? GROUP BY e.id ORDER BY e.start_date", (entity_id,))
         elif kind == "place":
             result["events"] = rows(con, base + " WHERE e.place_id=? GROUP BY e.id ORDER BY e.start_date DESC", (entity_id,))
+        elif kind == "chapter":
+            result["events"] = rows(con, base + """ WHERE e.end_date>=? AND (? IS NULL OR e.start_date<=?)
+                                    GROUP BY e.id ORDER BY e.start_date DESC""",
+                                    (item["start_date"], item["end_date"], item["end_date"]))
         else:
             result["events"] = rows(con, base + " JOIN event_people selected ON selected.event_id=e.id WHERE selected.person_id=? GROUP BY e.id ORDER BY e.start_date DESC", (entity_id,))
             result["media"] = rows(con, "SELECT * FROM media WHERE person_id=? ORDER BY is_featured DESC,id DESC", (entity_id,))
@@ -440,6 +446,17 @@ def add_link(payload):
         return cur.lastrowid
 
 
+def record_day(value):
+    return parse_iso_date(value).isoformat()
+
+
+def save_event_metadata(con, event_id, payload):
+    evidence = {field: payload.get(f"evidence_{field}", "") for field in ("excerpt", "source", "reference", "date")}
+    if any(evidence.values()):
+        payload = {**payload, "evidence": evidence}
+    add_event_metadata(con, event_id, payload, record_day)
+
+
 def save_event(payload):
     title, start_date, end_date, status, importance, confidence = validate_event_values(payload)
     person_ids = {int(value) for value in payload.get("person_ids", [])}
@@ -454,6 +471,7 @@ def save_event(payload):
                        [(cur.lastrowid, person_id) for person_id in person_ids])
         if status == "uncertain":
             con.execute("INSERT INTO review_items(event_id,issue_type,summary,details) VALUES(?,?,?,?)", (cur.lastrowid, "uncertain_event", f"Review: {title}", "New uncertain event requires corroboration."))
+        save_event_metadata(con, cur.lastrowid, payload)
         return cur.lastrowid
 
 
@@ -670,6 +688,7 @@ def update_event(event_id, payload):
                             (event_id, "uncertain_event", f"Review: {title}", "This event needs attendance or provenance review."))
         else:
             con.execute("UPDATE review_items SET status='resolved',resolved_at=CURRENT_TIMESTAMP WHERE event_id=? AND status='open'", (event_id,))
+        save_event_metadata(con, event_id, payload)
     return event_id
 
 
@@ -924,6 +943,13 @@ class Handler(SimpleHTTPRequestHandler):
                 payload = json.loads(self.rfile.read(size) or b"{}")
                 if route == "/api/events":
                     return self.send_json({"id": save_event(payload)}, 201)
+                if route == "/api/records":
+                    if self.headers.get_content_type() != "application/json" or not isinstance(payload, dict):
+                        raise ValueError("Choose a record type and values.")
+                    with closing(connect()) as con, con:
+                        con.execute("BEGIN IMMEDIATE")
+                        saved = save_entity(con, payload, record_day, STATES)
+                    return self.send_json(saved, 200 if payload.get("id") else 201)
                 if route == "/api/whatsapp/promote":
                     event_id, _ = promote_whatsapp_event(payload)
                     return self.send_json({"id": event_id}, 201)
